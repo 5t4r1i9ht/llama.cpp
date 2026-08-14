@@ -1104,7 +1104,31 @@ server_tokens tokenize_input_subprompt(const llama_vocab * vocab, mtmd_context *
             for (const auto & entry : json_prompt.at(JSON_MTMD_DATA_KEY)) {
                 files.push_back(base64_decode(entry));
             }
-            return process_mtmd_prompt(mctx, json_prompt.at(JSON_STRING_PROMPT_KEY), files, init_opt);
+            std::string prompt_str = json_prompt.at(JSON_STRING_PROMPT_KEY);
+
+            // The server's media_marker is randomized per-process (anti-injection),
+            // so clients generally cannot embed it in prompt_string. If the number
+            // of markers found in prompt_str is less than the number of bitmaps,
+            // prepend one marker per missing bitmap so multimodal input works
+            // without the client knowing the marker (e.g. image embedding with
+            // Qwen3-VL-Embedding). Clients that pin LLAMA_MEDIA_MARKER and place
+            // markers explicitly are unaffected (count already matches).
+            // See https://github.com/ggml-org/llama.cpp/issues/26201
+            {
+                const std::string marker = get_media_marker();
+                size_t n_markers = 0;
+                for (size_t pos = 0; (pos = prompt_str.find(marker, pos)) != std::string::npos; pos += marker.size()) {
+                    n_markers++;
+                }
+                if (n_markers < files.size()) {
+                    prompt_str.reserve(prompt_str.size() + (files.size() - n_markers) * marker.size());
+                    for (size_t i = n_markers; i < files.size(); i++) {
+                        prompt_str.insert(0, marker);
+                    }
+                }
+            }
+
+            return process_mtmd_prompt(mctx, prompt_str, files, init_opt);
         } else {
             // Not multimodal, but contains a subobject.
             llama_tokens tmp = tokenize_mixed(vocab, json_prompt.at(JSON_STRING_PROMPT_KEY), add_special, parse_special);
